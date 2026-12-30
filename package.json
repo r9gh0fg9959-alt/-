@@ -1,7 +1,7 @@
+
 {
-  "name": "j2b-islamic-bot",
+  "name": "j2b-quran-azkar",
   "version": "1.0.0",
-  "description": "J2B Quran and Azkar Discord Bot",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
