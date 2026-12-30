@@ -9,10 +9,9 @@ const {
   SlashCommandBuilder,
   EmbedBuilder,
   ActionRowBuilder,
-  StringSelectMenuBuilder,
   ButtonBuilder,
   ButtonStyle,
-  PermissionFlagsBits
+  StringSelectMenuBuilder
 } = require("discord.js");
 
 const {
@@ -25,21 +24,32 @@ const {
   entersState
 } = require("@discordjs/voice");
 
-const ffmpegPath = require("ffmpeg-static");
+const { spawn } = require("child_process");
+const ffmpeg = require("ffmpeg-static");
 
-// جعل مكتبة الصوت تستخدم FFmpeg المرفق مع المشروع
-if (ffmpegPath) {
-  process.env.FFMPEG_PATH = ffmpegPath;
-}
+// =============================
+// الإعدادات
+// =============================
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
 const GUILD_ID = process.env.GUILD_ID;
 
+const VOICE_CHANNEL_ID = "1560126971059380354";
+
 if (!TOKEN || !CLIENT_ID || !GUILD_ID) {
-  console.error("❌ تأكد من إضافة DISCORD_TOKEN و CLIENT_ID و GUILD_ID");
+  console.error("❌ تأكد من متغيرات DISCORD_TOKEN و CLIENT_ID و GUILD_ID");
   process.exit(1);
 }
+
+if (!ffmpeg) {
+  console.error("❌ FFmpeg غير متوفر في الاستضافة.");
+  process.exit(1);
+}
+
+// =============================
+// البوت
+// =============================
 
 const client = new Client({
   intents: [
@@ -52,9 +62,14 @@ const API = "https://mp3quran.net/api/v3";
 
 const sessions = new Map();
 const selectedReciters = new Map();
-const reciterCache = new Map();
-const tasbeehCounts = new Map();
-const istighfarCounts = new Map();
+const reciterLists = new Map();
+const counters = new Map();
+
+let autoJoinBusy = false;
+
+// =============================
+// أسماء السور
+// =============================
 
 const surahs = [
   "الفاتحة", "البقرة", "آل عمران", "النساء", "المائدة",
@@ -82,8 +97,12 @@ const surahs = [
   "المسد", "الإخلاص", "الفلق", "الناس"
 ];
 
+// =============================
+// الأدعية والأذكار
+// =============================
+
 const duas = [
-  "اللهم إنك عفو تحب العفو فاعفُ عني.",
+  "اللهم إنك عفو تحب العفو فاعف عني.",
   "ربنا آتنا في الدنيا حسنة وفي الآخرة حسنة وقنا عذاب النار.",
   "اللهم اغفر لي ولوالدي وللمؤمنين والمؤمنات.",
   "يا مقلب القلوب ثبت قلبي على دينك.",
@@ -93,137 +112,137 @@ const duas = [
 ];
 
 const azkar = {
-  morning: [
-    "أصبحنا وأصبح الملك لله، والحمد لله.",
-    "اللهم بك أصبحنا وبك أمسينا وبك نحيا وبك نموت وإليك النشور.",
-    "رضيت بالله رباً وبالإسلام ديناً وبمحمد ﷺ نبياً.",
-    "سبحان الله وبحمده (100 مرة).",
-    "أستغفر الله وأتوب إليه."
-  ],
-  evening: [
-    "أمسينا وأمسى الملك لله، والحمد لله.",
-    "اللهم بك أمسينا وبك أصبحنا وبك نحيا وبك نموت وإليك المصير.",
-    "رضيت بالله رباً وبالإسلام ديناً وبمحمد ﷺ نبياً.",
-    "سبحان الله وبحمده (100 مرة).",
-    "أستغفر الله وأتوب إليه."
-  ],
-  sleep: [
-    "باسمك اللهم أموت وأحيا.",
-    "اللهم قني عذابك يوم تبعث عبادك.",
-    "سبحان الله 33 مرة، والحمد لله 33 مرة، والله أكبر 34 مرة."
-  ],
-  prayer: [
-    "أستغفر الله (ثلاثاً).",
-    "اللهم أنت السلام ومنك السلام تباركت يا ذا الجلال والإكرام.",
-    "سبحان الله 33 مرة، والحمد لله 33 مرة، والله أكبر 33 مرة."
-  ]
+  morning: {
+    name: "أذكار الصباح",
+    items: [
+      "أصبحنا وأصبح الملك لله والحمد لله.",
+      "اللهم بك أصبحنا وبك أمسينا وبك نحيا وبك نموت وإليك النشور.",
+      "رضيت بالله رباً وبالإسلام ديناً وبمحمد ﷺ نبياً.",
+      "سبحان الله وبحمده (100 مرة).",
+      "أستغفر الله وأتوب إليه."
+    ]
+  },
+  evening: {
+    name: "أذكار المساء",
+    items: [
+      "أمسينا وأمسى الملك لله والحمد لله.",
+      "اللهم بك أمسينا وبك أصبحنا وبك نحيا وبك نموت وإليك المصير.",
+      "رضيت بالله رباً وبالإسلام ديناً وبمحمد ﷺ نبياً.",
+      "سبحان الله وبحمده (100 مرة).",
+      "أستغفر الله وأتوب إليه."
+    ]
+  },
+  sleep: {
+    name: "أذكار النوم",
+    items: [
+      "باسمك اللهم أموت وأحيا.",
+      "اللهم قني عذابك يوم تبعث عبادك.",
+      "سبحان الله 33 مرة، والحمد لله 33 مرة، والله أكبر 34 مرة."
+    ]
+  },
+  prayer: {
+    name: "أذكار بعد الصلاة",
+    items: [
+      "أستغفر الله (ثلاثاً).",
+      "اللهم أنت السلام ومنك السلام تباركت يا ذا الجلال والإكرام.",
+      "سبحان الله 33 مرة، والحمد لله 33 مرة، والله أكبر 33 مرة."
+    ]
+  }
 };
 
-const azkarNames = {
-  morning: "أذكار الصباح",
-  evening: "أذكار المساء",
-  sleep: "أذكار النوم",
-  prayer: "أذكار بعد الصلاة"
-};
+// =============================
+// أدوات مساعدة
+// =============================
 
-function getAzkarEmbed(type) {
-  const list = azkar[type];
-
-  if (!list) return null;
-
+function makeEmbed(title, description) {
   return new EmbedBuilder()
     .setColor(0xDCC174)
-    .setTitle(`🌙 ${azkarNames[type]}`)
-    .setDescription(list.map((item, i) => `**${i + 1}.** ${item}`).join("\n\n"))
+    .setTitle(title)
+    .setDescription(description)
     .setFooter({ text: "J2B | القرآن والأذكار" });
 }
 
 async function getReciters() {
-  const response = await fetch(`${API}/reciters?language=ar`);
+  const response = await fetch(
+    `${API}/reciters?language=ar`,
+    { signal: AbortSignal.timeout(15000) }
+  );
 
   if (!response.ok) {
-    throw new Error(`تعذر جلب القراء: HTTP ${response.status}`);
+    throw new Error(`تعذر تحميل القراء: ${response.status}`);
   }
 
   const data = await response.json();
-  const reciters = [];
+  const list = [];
 
   for (const reciter of data.reciters || []) {
     for (const moshaf of reciter.moshaf || []) {
       if (!moshaf.server) continue;
 
-      const available = String(
+      const surahList = String(
         moshaf.surah_list || moshaf.surahList || ""
       )
         .split(",")
         .map(Number)
         .filter(n => n >= 1 && n <= 114);
 
-      reciters.push({
-        id: String(moshaf.id),
+      list.push({
+        id: `${list.length}`,
         name: `${reciter.name} - ${moshaf.name || "رواية"}`,
         server: moshaf.server,
-        surahList: available
+        surahList
       });
     }
   }
 
-  if (!reciters.length) {
-    throw new Error("لم يتم العثور على قراء في مصدر التلاوات.");
+  if (!list.length) {
+    throw new Error("لم يتم العثور على قراء.");
   }
 
-  return reciters;
-}
-
-async function getCachedReciters() {
-  const now = Date.now();
-
-  if (
-    reciterCache.has("list") &&
-    now - reciterCache.get("time") < 10 * 60 * 1000
-  ) {
-    return reciterCache.get("list");
-  }
-
-  const list = await getReciters();
-
-  reciterCache.set("list", list);
-  reciterCache.set("time", now);
-
+  reciterLists.set(GUILD_ID, list);
   return list;
 }
 
-function getSession(guildId) {
-  return sessions.get(guildId);
+function stopAudio(session) {
+  if (!session) return;
+
+  if (session.process) {
+    try {
+      session.process.kill("SIGKILL");
+    } catch {}
+    session.process = null;
+  }
+
+  session.player.stop(true);
 }
 
-async function joinUserVoice(interaction) {
-  const channel = interaction.member.voice?.channel;
+async function connectVoice() {
+  const guild = await client.guilds.fetch(GUILD_ID);
+  const channel = await guild.channels.fetch(VOICE_CHANNEL_ID);
 
-  if (!channel) {
-    throw new Error("ادخل روم صوتي أولاً.");
+  if (!channel || !channel.isVoiceBased()) {
+    throw new Error("روم الصوت غير موجود أو ليس روم صوتياً.");
   }
 
   if (!channel.joinable || !channel.speakable) {
-    throw new Error("لا أملك صلاحية الدخول أو التحدث في هذا الروم.");
+    throw new Error("البوت يحتاج صلاحيات Connect و Speak.");
   }
 
-  const old = getSession(interaction.guildId);
+  const existing = sessions.get(GUILD_ID);
 
-  if (old) {
-    try {
-      old.player.stop(true);
-      old.connection.destroy();
-    } catch {}
-    sessions.delete(interaction.guildId);
+  if (
+    existing &&
+    existing.connection.state.status !== VoiceConnectionStatus.Destroyed
+  ) {
+    return existing;
   }
 
   const player = createAudioPlayer();
 
   const connection = joinVoiceChannel({
     channelId: channel.id,
-    guildId: interaction.guildId,
-    adapterCreator: interaction.guild.voiceAdapterCreator,
+    guildId: guild.id,
+    adapterCreator: guild.voiceAdapterCreator,
     selfDeaf: true
   });
 
@@ -232,10 +251,10 @@ async function joinUserVoice(interaction) {
   const session = {
     connection,
     player,
-    channelId: channel.id
+    process: null
   };
 
-  sessions.set(interaction.guildId, session);
+  sessions.set(GUILD_ID, session);
 
   player.on("error", error => {
     console.error("خطأ مشغل الصوت:", error);
@@ -243,8 +262,22 @@ async function joinUserVoice(interaction) {
 
   player.on("stateChange", (oldState, newState) => {
     console.log(
-      `حالة الصوت: ${oldState.status} => ${newState.status}`
+      `حالة المشغل: ${oldState.status} => ${newState.status}`
     );
+
+    if (
+      newState.status === AudioPlayerStatus.Idle &&
+      session.process
+    ) {
+      try {
+        session.process.kill("SIGKILL");
+      } catch {}
+      session.process = null;
+    }
+  });
+
+  connection.on("error", error => {
+    console.error("خطأ الاتصال الصوتي:", error);
   });
 
   connection.on("stateChange", (oldState, newState) => {
@@ -253,42 +286,70 @@ async function joinUserVoice(interaction) {
     );
   });
 
-  connection.on("error", error => {
-    console.error("خطأ الاتصال الصوتي:", error);
+  connection.on(VoiceConnectionStatus.Disconnected, async () => {
+    try {
+      await Promise.race([
+        entersState(connection, VoiceConnectionStatus.Signalling, 5000),
+        entersState(connection, VoiceConnectionStatus.Connecting, 5000)
+      ]);
+    } catch {
+      if (sessions.get(GUILD_ID) === session) {
+        try {
+          connection.destroy();
+        } catch {}
+        sessions.delete(GUILD_ID);
+        scheduleReconnect();
+      }
+    }
   });
 
-  try {
-    await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
-  } catch (error) {
-    connection.destroy();
-    sessions.delete(interaction.guildId);
-    throw new Error("لم أستطع الاتصال بالروم الصوتي. تأكد من صلاحياتي.");
-  }
+  await entersState(connection, VoiceConnectionStatus.Ready, 20000);
+
+  console.log("✅ تم الاتصال بالروم الصوتي.");
 
   return session;
 }
 
-async function playSurah(guildId, number) {
-  const session = getSession(guildId);
-  const reciter = selectedReciters.get(guildId);
+// =============================
+// إعادة الاتصال
+// =============================
+
+function scheduleReconnect() {
+  if (autoJoinBusy) return;
+
+  autoJoinBusy = true;
+
+  setTimeout(async () => {
+    try {
+      await connectVoice();
+      console.log("✅ تمت إعادة الاتصال بالروم.");
+    } catch (error) {
+      console.error("تعذر إعادة الاتصال:", error.message);
+      scheduleReconnect();
+    } finally {
+      autoJoinBusy = false;
+    }
+  }, 10000);
+}
+
+// =============================
+// تشغيل القرآن
+// =============================
+
+async function playSurah(number) {
+  const session = sessions.get(GUILD_ID);
+  const reciter = selectedReciters.get(GUILD_ID);
 
   if (!session) {
-    throw new Error("استخدم أمر /دخول أولاً.");
+    throw new Error("البوت غير متصل بالروم الصوتي.");
   }
 
   if (!reciter) {
-    throw new Error("اختر قارئاً باستخدام أمر /قارئ أولاً.");
+    throw new Error("اختر قارئاً أولاً باستخدام /قارئ.");
   }
 
-  if (!Number.isInteger(number) || number < 1 || number > 114) {
-    throw new Error("رقم السورة يجب أن يكون من 1 إلى 114.");
-  }
-
-  if (
-    reciter.surahList.length &&
-    !reciter.surahList.includes(number)
-  ) {
-    throw new Error("هذه السورة غير متوفرة لدى القارئ المختار.");
+  if (reciter.surahList.length && !reciter.surahList.includes(number)) {
+    throw new Error("السورة غير متوفرة لدى القارئ المختار.");
   }
 
   const base = reciter.server.endsWith("/")
@@ -297,150 +358,136 @@ async function playSurah(guildId, number) {
 
   const url = `${base}${String(number).padStart(3, "0")}.mp3`;
 
+  stopAudio(session);
+
   console.log("رابط التلاوة:", url);
 
-  session.player.stop(true);
+  const process = spawn(ffmpeg, [
+    "-hide_banner",
+    "-loglevel", "warning",
+    "-nostdin",
+    "-reconnect", "1",
+    "-reconnect_streamed", "1",
+    "-reconnect_delay_max", "5",
+    "-i", url,
+    "-vn",
+    "-f", "s16le",
+    "-ar", "48000",
+    "-ac", "2",
+    "pipe:1"
+  ], {
+    stdio: ["ignore", "pipe", "pipe"]
+  });
 
-  const resource = createAudioResource(url, {
-    inputType: StreamType.Arbitrary
+  session.process = process;
+
+  process.stderr.on("data", data => {
+    console.error("FFmpeg:", data.toString());
+  });
+
+  process.on("error", error => {
+    console.error("خطأ FFmpeg:", error);
+  });
+
+  process.on("close", code => {
+    console.log("انتهى FFmpeg. Exit:", code);
+  });
+
+  const resource = createAudioResource(process.stdout, {
+    inputType: StreamType.Raw
   });
 
   session.player.play(resource);
 
   try {
-    await entersState(session.player, AudioPlayerStatus.Playing, 20_000);
-  } catch (error) {
-    console.error("تعذر بدء التلاوة:", error);
-    throw new Error(
-      "لم يبدأ الصوت. راجع سجل الاستضافة وتأكد من توفر رابط التلاوة."
+    await entersState(
+      session.player,
+      AudioPlayerStatus.Playing,
+      20000
     );
+  } catch {
+    stopAudio(session);
+    throw new Error("لم يبدأ الصوت. راجع سجل الاستضافة.");
   }
 
   return surahs[number - 1];
 }
 
-function panelEmbed() {
-  return new EmbedBuilder()
-    .setColor(0xDCC174)
-    .setTitle("📖 J2B | القرآن والأذكار")
-    .setDescription(
-      [
-        "مرحباً بك في لوحة التحكم الإسلامية.",
-        "",
-        "🎙️ اختر قارئاً ثم اختر سورة.",
-        "▶️ شغّل التلاوة داخل الروم الصوتي.",
-        "⏸️ أوقف أو استكمل التلاوة.",
-        "🚪 يمكنك الخروج من الروم متى أردت."
-      ].join("\n")
-    )
-    .setFooter({ text: "J2B | جعلنا الله وإياكم من أهل القرآن" });
-}
+// =============================
+// الأوامر
+// =============================
 
-async function sendPanel(interaction) {
-  const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId("j2b_join")
-      .setLabel("دخول الروم")
-      .setEmoji("🎙️")
-      .setStyle(ButtonStyle.Success),
+const commands = [
+  new SlashCommandBuilder()
+    .setName("لوحة")
+    .setDescription("لوحة تحكم القرآن والأذكار"),
 
-    new ButtonBuilder()
-      .setCustomId("j2b_pause")
-      .setLabel("إيقاف مؤقت")
-      .setEmoji("⏸️")
-      .setStyle(ButtonStyle.Secondary),
+  new SlashCommandBuilder()
+    .setName("دخول")
+    .setDescription("دخول الروم الصوتي"),
 
-    new ButtonBuilder()
-      .setCustomId("j2b_resume")
-      .setLabel("استكمال")
-      .setEmoji("▶️")
-      .setStyle(ButtonStyle.Primary),
+  new SlashCommandBuilder()
+    .setName("خروج")
+    .setDescription("الخروج من الروم الصوتي"),
 
-    new ButtonBuilder()
-      .setCustomId("j2b_stop")
-      .setLabel("إنهاء")
-      .setEmoji("⏹️")
-      .setStyle(ButtonStyle.Danger)
-  );
+  new SlashCommandBuilder()
+    .setName("قارئ")
+    .setDescription("اختيار قارئ القرآن"),
 
-  await interaction.reply({
-    embeds: [panelEmbed()],
-    components: [row],
-    ephemeral: true
-  });
-}
+  new SlashCommandBuilder()
+    .setName("سورة")
+    .setDescription("تشغيل سورة من القرآن")
+    .addIntegerOption(option =>
+      option
+        .setName("الرقم")
+        .setDescription("رقم السورة من 1 إلى 114")
+        .setRequired(true)
+        .setMinValue(1)
+        .setMaxValue(114)
+    ),
+
+  new SlashCommandBuilder()
+    .setName("دعاء")
+    .setDescription("دعاء عشوائي"),
+
+  new SlashCommandBuilder()
+    .setName("اذكار")
+    .setDescription("عرض الأذكار")
+    .addStringOption(option =>
+      option
+        .setName("النوع")
+        .setDescription("نوع الأذكار")
+        .setRequired(true)
+        .addChoices(
+          { name: "الصباح", value: "morning" },
+          { name: "المساء", value: "evening" },
+          { name: "النوم", value: "sleep" },
+          { name: "بعد الصلاة", value: "prayer" }
+        )
+    ),
+
+  new SlashCommandBuilder()
+    .setName("إيقاف")
+    .setDescription("إيقاف التلاوة مؤقتاً"),
+
+  new SlashCommandBuilder()
+    .setName("استكمال")
+    .setDescription("استكمال التلاوة"),
+
+  new SlashCommandBuilder()
+    .setName("إنهاء")
+    .setDescription("إنهاء التلاوة"),
+
+  new SlashCommandBuilder()
+    .setName("تسبيح")
+    .setDescription("عداد التسبيح"),
+
+  new SlashCommandBuilder()
+    .setName("استغفار")
+    .setDescription("عداد الاستغفار")
+].map(command => command.toJSON());
 
 async function registerCommands() {
-  const commands = [
-    new SlashCommandBuilder()
-      .setName("لوحة")
-      .setDescription("عرض لوحة التحكم"),
-
-    new SlashCommandBuilder()
-      .setName("دعاء")
-      .setDescription("عرض دعاء"),
-
-    new SlashCommandBuilder()
-      .setName("اذكار")
-      .setDescription("عرض الأذكار")
-      .addStringOption(option =>
-        option
-          .setName("النوع")
-          .setDescription("اختر نوع الأذكار")
-          .setRequired(true)
-          .addChoices(
-            { name: "أذكار الصباح", value: "morning" },
-            { name: "أذكار المساء", value: "evening" },
-            { name: "أذكار النوم", value: "sleep" },
-            { name: "أذكار بعد الصلاة", value: "prayer" }
-          )
-      ),
-
-    new SlashCommandBuilder()
-      .setName("دخول")
-      .setDescription("دخول الروم الصوتي"),
-
-    new SlashCommandBuilder()
-      .setName("خروج")
-      .setDescription("الخروج من الروم الصوتي"),
-
-    new SlashCommandBuilder()
-      .setName("قارئ")
-      .setDescription("اختيار قارئ القرآن"),
-
-    new SlashCommandBuilder()
-      .setName("سورة")
-      .setDescription("تشغيل سورة")
-      .addIntegerOption(option =>
-        option
-          .setName("الرقم")
-          .setDescription("رقم السورة من 1 إلى 114")
-          .setRequired(true)
-          .setMinValue(1)
-          .setMaxValue(114)
-      ),
-
-    new SlashCommandBuilder()
-      .setName("إيقاف")
-      .setDescription("إيقاف التلاوة مؤقتاً"),
-
-    new SlashCommandBuilder()
-      .setName("استكمال")
-      .setDescription("استكمال التلاوة"),
-
-    new SlashCommandBuilder()
-      .setName("إنهاء")
-      .setDescription("إنهاء التلاوة"),
-
-    new SlashCommandBuilder()
-      .setName("تسبيح")
-      .setDescription("عداد التسبيح"),
-
-    new SlashCommandBuilder()
-      .setName("استغفار")
-      .setDescription("عداد الاستغفار")
-  ].map(command => command.toJSON());
-
   const rest = new REST({ version: "10" }).setToken(TOKEN);
 
   await rest.put(
@@ -448,55 +495,117 @@ async function registerCommands() {
     { body: commands }
   );
 
-  console.log("✅ تم تسجيل الأوامر العربية.");
+  console.log("✅ تم تسجيل أوامر البوت.");
 }
 
+// =============================
+// لوحة التحكم
+// =============================
+
+function getPanel() {
+  const embed = makeEmbed(
+    "📖 J2B | القرآن والأذكار",
+    [
+      "مرحباً بك في بوت القرآن والأذكار.",
+      "",
+      "🎙️ دخول الروم الصوتي.",
+      "📚 اختيار القارئ والسورة.",
+      "▶️ تشغيل التلاوة.",
+      "⏸️ إيقاف واستكمال الصوت.",
+      "🌙 الأذكار والأدعية."
+    ].join("\n")
+  );
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId("join")
+      .setLabel("دخول الروم")
+      .setEmoji("🎙️")
+      .setStyle(ButtonStyle.Success),
+
+    new ButtonBuilder()
+      .setCustomId("pause")
+      .setLabel("إيقاف")
+      .setEmoji("⏸️")
+      .setStyle(ButtonStyle.Secondary),
+
+    new ButtonBuilder()
+      .setCustomId("resume")
+      .setLabel("استكمال")
+      .setEmoji("▶️")
+      .setStyle(ButtonStyle.Primary),
+
+    new ButtonBuilder()
+      .setCustomId("stop")
+      .setLabel("إنهاء")
+      .setEmoji("⏹️")
+      .setStyle(ButtonStyle.Danger)
+  );
+
+  return { embeds: [embed], components: [row] };
+}
+
+// =============================
+// تشغيل البوت
+// =============================
+
 client.once("ready", async () => {
-  console.log(`✅ البوت يعمل باسم ${client.user.tag}`);
+  console.log(`✅ البوت يعمل: ${client.user.tag}`);
 
   try {
     await registerCommands();
   } catch (error) {
     console.error("خطأ تسجيل الأوامر:", error);
   }
+
+  try {
+    await connectVoice();
+  } catch (error) {
+    console.error("تعذر الدخول التلقائي:", error.message);
+    scheduleReconnect();
+  }
+
+  // فحص دوري للاتصال
+  setInterval(async () => {
+    const session = sessions.get(GUILD_ID);
+
+    if (
+      !session ||
+      session.connection.state.status === VoiceConnectionStatus.Destroyed
+    ) {
+      if (!autoJoinBusy) {
+        scheduleReconnect();
+      }
+    }
+  }, 30000);
 });
+
+// =============================
+// استقبال الأوامر والأزرار
+// =============================
 
 client.on("interactionCreate", async interaction => {
   try {
     if (interaction.isButton()) {
-      const id = interaction.customId;
+      const session = sessions.get(GUILD_ID);
 
-      if (id === "j2b_join") {
+      if (interaction.customId === "join") {
         await interaction.deferReply({ ephemeral: true });
-        await joinUserVoice(interaction);
-        return interaction.editReply("✅ دخلت الروم الصوتي.");
+        await connectVoice();
+        return interaction.editReply("✅ تم الاتصال بالروم الصوتي.");
       }
 
-      const session = getSession(interaction.guildId);
-
-      if (id === "j2b_pause") {
-        if (!session) {
-          return interaction.reply({
-            content: "❌ البوت غير موجود في روم صوتي.",
-            ephemeral: true
-          });
-        }
-
+      if (interaction.customId === "pause") {
+        if (!session) throw new Error("البوت غير متصل.");
         session.player.pause();
         return interaction.reply({
-          content: "⏸️ تم إيقاف التلاوة مؤقتاً.",
+          content: "⏸️ تم إيقاف التلاوة.",
           ephemeral: true
         });
       }
 
-      if (id === "j2b_resume") {
-        if (!session) {
-          return interaction.reply({
-            content: "❌ البوت غير موجود في روم صوتي.",
-            ephemeral: true
-          });
-        }
-
+      if (interaction.customId === "resume") {
+        if (!session) throw new Error("البوت غير متصل.");
         session.player.unpause();
         return interaction.reply({
           content: "▶️ تم استكمال التلاوة.",
@@ -504,15 +613,9 @@ client.on("interactionCreate", async interaction => {
         });
       }
 
-      if (id === "j2b_stop") {
-        if (!session) {
-          return interaction.reply({
-            content: "❌ لا توجد جلسة صوتية.",
-            ephemeral: true
-          });
-        }
-
-        session.player.stop(true);
+      if (interaction.customId === "stop") {
+        if (!session) throw new Error("البوت غير متصل.");
+        stopAudio(session);
         return interaction.reply({
           content: "⏹️ تم إنهاء التلاوة.",
           ephemeral: true
@@ -521,23 +624,18 @@ client.on("interactionCreate", async interaction => {
     }
 
     if (interaction.isStringSelectMenu()) {
-      if (interaction.customId === "j2b_reciter_select") {
-        const list = await getCachedReciters();
-        const selected = list.find(r => r.id === interaction.values[0]);
+      if (interaction.customId === "reciter_select") {
+        const list = reciterLists.get(GUILD_ID) || [];
+        const reciter = list.find(r => r.id === interaction.values[0]);
 
-        if (!selected) {
-          return interaction.reply({
-            content: "تعذر العثور على القارئ.",
-            ephemeral: true
-          });
-        }
+        if (!reciter) throw new Error("القارئ غير موجود.");
 
-        selectedReciters.set(interaction.guildId, selected);
+        selectedReciters.set(GUILD_ID, reciter);
 
         return interaction.update({
-          content: `✅ تم اختيار القارئ: **${selected.name}**`,
-          components: [],
-          embeds: []
+          content: `✅ تم اختيار القارئ: ${reciter.name}`,
+          embeds: [],
+          components: []
         });
       }
     }
@@ -547,56 +645,26 @@ client.on("interactionCreate", async interaction => {
     const command = interaction.commandName;
 
     if (command === "لوحة") {
-      return sendPanel(interaction);
-    }
-
-    if (command === "دعاء") {
-      const dua = duas[Math.floor(Math.random() * duas.length)];
-
       return interaction.reply({
-        embeds: [
-          new EmbedBuilder()
-            .setColor(0xDCC174)
-            .setTitle("🤲 دعاء")
-            .setDescription(dua)
-            .setFooter({ text: "J2B | القرآن والأذكار" })
-        ]
+        ...getPanel(),
+        ephemeral: true
       });
-    }
-
-    if (command === "اذكار") {
-      const type = interaction.options.getString("النوع");
-      const embed = getAzkarEmbed(type);
-
-      if (!embed) {
-        return interaction.reply({
-          content: "نوع الأذكار غير معروف.",
-          ephemeral: true
-        });
-      }
-
-      return interaction.reply({ embeds: [embed] });
     }
 
     if (command === "دخول") {
       await interaction.deferReply({ ephemeral: true });
-      await joinUserVoice(interaction);
-      return interaction.editReply("✅ دخلت الروم الصوتي بنجاح.");
+      await connectVoice();
+      return interaction.editReply("✅ دخلت الروم الصوتي.");
     }
 
     if (command === "خروج") {
-      const session = getSession(interaction.guildId);
+      const session = sessions.get(GUILD_ID);
 
-      if (!session) {
-        return interaction.reply({
-          content: "❌ البوت ليس في روم صوتي.",
-          ephemeral: true
-        });
-      }
+      if (!session) throw new Error("البوت غير متصل.");
 
-      session.player.stop(true);
+      stopAudio(session);
       session.connection.destroy();
-      sessions.delete(interaction.guildId);
+      sessions.delete(GUILD_ID);
 
       return interaction.reply("🚪 خرجت من الروم الصوتي.");
     }
@@ -604,22 +672,21 @@ client.on("interactionCreate", async interaction => {
     if (command === "قارئ") {
       await interaction.deferReply({ ephemeral: true });
 
-      const list = await getCachedReciters();
-
+      const list = await getReciters();
       const options = list.slice(0, 25).map(reciter => ({
         label: reciter.name.slice(0, 100),
         value: reciter.id
       }));
 
       const menu = new StringSelectMenuBuilder()
-        .setCustomId("j2b_reciter_select")
+        .setCustomId("reciter_select")
         .setPlaceholder("اختر القارئ")
         .addOptions(options);
 
       const row = new ActionRowBuilder().addComponents(menu);
 
       return interaction.editReply({
-        content: "🎙️ اختر القارئ من القائمة:",
+        content: "🎙️ اختر القارئ:",
         components: [row]
       });
     }
@@ -628,95 +695,93 @@ client.on("interactionCreate", async interaction => {
       await interaction.deferReply();
 
       const number = interaction.options.getInteger("الرقم");
-      const name = await playSurah(interaction.guildId, number);
+      const name = await playSurah(number);
 
       return interaction.editReply(`▶️ بدأ تشغيل سورة **${name}**.`);
     }
 
-    if (command === "إيقاف") {
-      const session = getSession(interaction.guildId);
+    if (command === "دعاء") {
+      const dua = duas[Math.floor(Math.random() * duas.length)];
 
-      if (!session) {
-        return interaction.reply({
-          content: "❌ البوت غير موجود في روم صوتي.",
-          ephemeral: true
-        });
-      }
+      return interaction.reply({
+        embeds: [makeEmbed("🤲 دعاء", dua)]
+      });
+    }
+
+    if (command === "اذكار") {
+      const type = interaction.options.getString("النوع");
+      const data = azkar[type];
+
+      if (!data) throw new Error("نوع الأذكار غير صحيح.");
+
+      const description = data.items
+        .map((item, index) => `**${index + 1}.** ${item}`)
+        .join("\n\n");
+
+      return interaction.reply({
+        embeds: [makeEmbed(`🌙 ${data.name}`, description)]
+      });
+    }
+
+    if (command === "إيقاف") {
+      const session = sessions.get(GUILD_ID);
+      if (!session) throw new Error("البوت غير متصل.");
 
       session.player.pause();
-
-      return interaction.reply("⏸️ تم إيقاف التلاوة مؤقتاً.");
+      return interaction.reply("⏸️ تم إيقاف التلاوة.");
     }
 
     if (command === "استكمال") {
-      const session = getSession(interaction.guildId);
-
-      if (!session) {
-        return interaction.reply({
-          content: "❌ البوت غير موجود في روم صوتي.",
-          ephemeral: true
-        });
-      }
+      const session = sessions.get(GUILD_ID);
+      if (!session) throw new Error("البوت غير متصل.");
 
       session.player.unpause();
-
       return interaction.reply("▶️ تم استكمال التلاوة.");
     }
 
     if (command === "إنهاء") {
-      const session = getSession(interaction.guildId);
+      const session = sessions.get(GUILD_ID);
+      if (!session) throw new Error("البوت غير متصل.");
 
-      if (!session) {
-        return interaction.reply({
-          content: "❌ لا توجد جلسة صوتية.",
-          ephemeral: true
-        });
-      }
-
-      session.player.stop(true);
-
+      stopAudio(session);
       return interaction.reply("⏹️ تم إنهاء التلاوة.");
     }
 
-    if (command === "تسبيح") {
-      const key = `${interaction.guildId}:${interaction.user.id}`;
-      const count = (tasbeehCounts.get(key) || 0) + 1;
+    if (command === "تسبيح" || command === "استغفار") {
+      const key = `${interaction.guildId}:${interaction.user.id}:${command}`;
+      const count = (counters.get(key) || 0) + 1;
 
-      tasbeehCounts.set(key, count);
+      counters.set(key, count);
 
-      return interaction.reply({
-        content: `📿 سبحان الله وبحمده\nعدد تسبيحاتك: **${count}**`,
-        ephemeral: true
-      });
-    }
-
-    if (command === "استغفار") {
-      const key = `${interaction.guildId}:${interaction.user.id}`;
-      const count = (istighfarCounts.get(key) || 0) + 1;
-
-      istighfarCounts.set(key, count);
+      const label = command === "تسبيح"
+        ? "سبحان الله وبحمده"
+        : "أستغفر الله وأتوب إليه";
 
       return interaction.reply({
-        content: `🤲 أستغفر الله وأتوب إليه\nعدد استغفاراتك: **${count}**`,
+        content: `📿 ${label}\nالعدد: **${count}**`,
         ephemeral: true
       });
     }
 
   } catch (error) {
-    console.error("خطأ في الأمر:", error);
+    console.error("خطأ في تنفيذ الأمر:", error);
 
-    const message = error.message || "حدث خطأ غير معروف.";
+    const message = `❌ ${error.message || "حدث خطأ غير معروف."}`;
 
     if (interaction.deferred || interaction.replied) {
-      await interaction.editReply(`❌ ${message}`).catch(() => {});
+      await interaction.editReply(message).catch(() => {});
     } else {
       await interaction.reply({
-        content: `❌ ${message}`,
+        content: message,
         ephemeral: true
       }).catch(() => {});
     }
   }
 });
+
+// =============================
+// معالجة الأخطاء
+// =============================
 
 process.on("unhandledRejection", error => {
   console.error("Unhandled Rejection:", error);
