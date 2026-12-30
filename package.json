@@ -1,6 +1,7 @@
 {
-  "name": "j2b-islamic",
-  "version": "2.0.0",
+  "name": "j2b-islamic-bot",
+  "version": "1.0.0",
+  "description": "J2B Quran and Azkar Discord Bot",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
@@ -9,10 +10,10 @@
     "node": ">=20"
   },
   "dependencies": {
-    "discord.js": "^14.22.1",
-    "@discordjs/voice": "^0.19.0",
-    "opusscript": "^0.1.1",
-    "ffmpeg-static": "^5.2.0",
-    "dotenv": "^16.4.7"
+    "discord.js": "14.22.1",
+    "@discordjs/voice": "0.18.0",
+    "opusscript": "0.1.1",
+    "ffmpeg-static": "5.2.0",
+    "dotenv": "16.4.7"
   }
 }
